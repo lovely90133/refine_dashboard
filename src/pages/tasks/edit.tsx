@@ -47,7 +47,7 @@ const TasksEditPage = () => {
   });
 
   // get the data of the task from the queryResult
-  const { description, dueDate, users, title } = queryResult?.data?.data ?? {};
+  const { description, dueDate, users, title, stageId, completed, stage } = queryResult?.data?.data ?? {};
 
   const isLoading = queryResult?.isLoading ?? true;
 
@@ -73,7 +73,13 @@ const TasksEditPage = () => {
       }
     >
       {/* Render the stage form */}
-      <StageForm isLoading={isLoading} />
+      <StageForm 
+        isLoading={isLoading} 
+        initialValues={{
+          stageId: stageId,
+          completed: completed
+        }}
+      />
 
       {/* Render the description form inside an accordion */}
       <Accordion

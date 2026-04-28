@@ -8,15 +8,61 @@ import { UPDATE_TASK_STAGE_MUTATION } from '@/graphql/mutations'
 import { TASKS_QUERY, TASK_STAGES_QUERY } from '@/graphql/queries'
 import { TaskStagesQuery, TasksQuery } from '@/graphql/types'
 import { DragEndEvent } from '@dnd-kit/core'
-import { useList, useNavigation, useUpdate } from '@refinedev/core'
+import { useList, useNavigation, useUpdate, useNotification } from '@refinedev/core'
 import { GetFieldsFromList } from '@refinedev/nestjs-query'
 import React from 'react'
 
 type Task = GetFieldsFromList<TasksQuery>
 type TaskStage = GetFieldsFromList<TaskStagesQuery> & { tasks: Task[] }
 
+const KANBAN_FILTERS_STORAGE_KEY = 'kanban_filters'
+
+interface KanbanFilters {
+  searchTerm?: string
+  stageIds?: string[]
+  completed?: boolean | null
+  dueDateFrom?: string
+  dueDateTo?: string
+}
+
+const loadKanbanFilters = (): KanbanFilters => {
+  if (typeof window === 'undefined') return {}
+  try {
+    const saved = localStorage.getItem(KANBAN_FILTERS_STORAGE_KEY)
+    return saved ? JSON.parse(saved) : {}
+  } catch {
+    return {}
+  }
+}
+
+const saveKanbanFilters = (filters: KanbanFilters) => {
+  if (typeof window === 'undefined') return
+  try {
+    localStorage.setItem(KANBAN_FILTERS_STORAGE_KEY, JSON.stringify(filters))
+  } catch {
+    // ignore
+  }
+}
+
 const List = ({ children }: React.PropsWithChildren) => {
   const { replace } = useNavigation()
+  const { open } = useNotification()
+
+  const [filters, setFilters] = React.useState<KanbanFilters>(() => loadKanbanFilters())
+
+  const updateFilters = React.useCallback((newFilters: Partial<KanbanFilters>) => {
+    setFilters(prev => {
+      const updated = { ...prev, ...newFilters }
+      saveKanbanFilters(updated)
+      return updated
+    })
+  }, [])
+
+  const clearFilters = React.useCallback(() => {
+    const emptyFilters = {}
+    setFilters(emptyFilters)
+    saveKanbanFilters(emptyFilters)
+  }, [])
 
   const { data: stages, isLoading: isLoadingStages } = useList<TaskStage>({
     resource: 'taskStages',
@@ -37,8 +83,40 @@ const List = ({ children }: React.PropsWithChildren) => {
       gqlQuery: TASK_STAGES_QUERY
     }
   })
+
+  const apiFilters = React.useMemo(() => {
+    const result: any[] = []
+
+    if (filters.searchTerm) {
+      result.push({
+        field: 'title',
+        operator: 'contains',
+        value: filters.searchTerm
+      })
+    }
+
+    if (filters.stageIds && filters.stageIds.length > 0) {
+      result.push({
+        field: 'stageId',
+        operator: 'in',
+        value: filters.stageIds
+      })
+    }
+
+    if (filters.completed !== undefined && filters.completed !== null) {
+      result.push({
+        field: 'completed',
+        operator: 'eq',
+        value: filters.completed
+      })
+    }
+
+    return result
+  }, [filters])
+
   const { data: tasks, isLoading: isLoadingTasks } = useList<GetFieldsFromList<TasksQuery>>({
     resource: 'tasks',
+    filters: apiFilters.length > 0 ? apiFilters : undefined,
     sorters: [
       {
         field: 'dueDate',
@@ -91,25 +169,54 @@ const List = ({ children }: React.PropsWithChildren) => {
     let stageId = event.over?.id as undefined | string | null
     const taskId = event.active.id as string
     const taskStageId = event.active.data.current?.stageId
+    const taskTitle = event.active.data.current?.title
 
     if(taskStageId === stageId) return;
 
-    if(stageId === 'unassigned') {
-      stageId = null
+    const originalStageId = taskStageId === 'unassigned' ? null : taskStageId
+    let targetStageId = stageId
+
+    if(targetStageId === 'unassigned') {
+      targetStageId = null
     }
 
-    updateTask({
-      resource: 'tasks',
-      id: taskId,
-      values: {
-        stageId: stageId,
+    const getStageTitle = (id: string | null | undefined) => {
+      if (id === null || id === 'unassigned') return 'Unassigned'
+      return stages?.data?.find(s => s.id === id)?.title || id
+    }
+
+    updateTask(
+      {
+        resource: 'tasks',
+        id: taskId,
+        values: {
+          stageId: targetStageId,
+        },
+        successNotification: {
+          message: '任务已移动',
+          description: `"${taskTitle || '任务'}" 已成功移动到 "${getStageTitle(targetStageId)}"`,
+          type: 'success',
+        },
+        errorNotification: (error) => ({
+          message: '移动任务失败',
+          description: `"${taskTitle || '任务'}" 未能移动到 "${getStageTitle(targetStageId)}"，已自动回滚到 "${getStageTitle(originalStageId)}"。\n\n错误: ${error?.message || '未知错误'}`,
+          type: 'error',
+        }),
+        mutationMode: 'optimistic',
+        meta: {
+          gqlMutation: UPDATE_TASK_STAGE_MUTATION
+        },
       },
-      successNotification: false,
-      mutationMode: 'optimistic',
-      meta: {
-        gqlMutation: UPDATE_TASK_STAGE_MUTATION
+      {
+        onError: () => {
+          // 乐观更新失败时，refine 会自动回滚缓存
+          // 错误通知已经通过 errorNotification 配置
+        },
+        onSuccess: () => {
+          // 成功通知已经通过 successNotification 配置
+        },
       }
-    })
+    )
   }
 
   const isLoading = isLoadingStages || isLoadingTasks

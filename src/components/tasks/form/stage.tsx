@@ -1,5 +1,5 @@
 import { useForm, useSelect } from "@refinedev/antd";
-import { HttpError } from "@refinedev/core";
+import { HttpError, useInvalidate } from "@refinedev/core";
 import {
   GetFields,
   GetFieldsFromList,
@@ -8,6 +8,7 @@ import {
 
 import { FlagOutlined } from "@ant-design/icons";
 import { Checkbox, Form, Select, Space } from "antd";
+import React from "react";
 
 import { AccordionHeaderSkeleton } from "@/components";
 import {
@@ -21,9 +22,15 @@ import { TASK_STAGES_SELECT_QUERY } from "@/graphql/queries";
 
 type Props = {
   isLoading?: boolean;
+  initialValues?: {
+    stageId?: string | null;
+    completed?: boolean;
+  };
 };
 
-export const StageForm = ({ isLoading }: Props) => {
+export const StageForm = ({ isLoading, initialValues }: Props) => {
+  const invalidate = useInvalidate();
+
   // use the useForm hook to manage the form for adding a stage to a task
   const { formProps } = useForm<
     GetFields<UpdateTaskMutation>,
@@ -56,11 +63,28 @@ export const StageForm = ({ isLoading }: Props) => {
       enabled: true,
       debounce: 0,
     },
+    // invalidate the list page of the tasks resource when the mutation is successful
+    onMutationSuccess: () => {
+      // refetch the list page of the tasks resource
+      invalidate({ invalidates: ["list"], resource: "tasks" });
+    },
     // specify the mutation that should be performed
     meta: {
       gqlMutation: UPDATE_TASK_MUTATION,
     },
   });
+
+  // When initialValues change, update the form values
+  // This ensures that when the task is dragged in the kanban board,
+  // the stage select in the detail modal is also updated
+  React.useEffect(() => {
+    if (initialValues && formProps.form) {
+      formProps.form.setFieldsValue({
+        stageId: initialValues.stageId,
+        completed: initialValues.completed,
+      });
+    }
+  }, [initialValues?.stageId, initialValues?.completed, formProps.form]);
 
   // use the useSelect hook to fetch the task stages and pass it to the select component. This will allow us to select a stage for the task.
   // https://refine.dev/docs/ui-integrations/ant-design/hooks/use-select/
