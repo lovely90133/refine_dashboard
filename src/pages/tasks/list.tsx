@@ -7,9 +7,11 @@ import KanbanItem from '@/components/tasks/kanban/item'
 import { UPDATE_TASK_STAGE_MUTATION } from '@/graphql/mutations'
 import { TASKS_QUERY, TASK_STAGES_QUERY } from '@/graphql/queries'
 import { TaskStagesQuery, TasksQuery } from '@/graphql/types'
+import { SearchOutlined } from '@ant-design/icons'
 import { DragEndEvent } from '@dnd-kit/core'
-import { useList, useNavigation, useUpdate, useNotification } from '@refinedev/core'
+import { useList, useNavigation, useUpdate, useNotification, useInvalidate } from '@refinedev/core'
 import { GetFieldsFromList } from '@refinedev/nestjs-query'
+import { Input, Select, Space, Tag, Button } from 'antd'
 import React from 'react'
 
 type Task = GetFieldsFromList<TasksQuery>
@@ -47,6 +49,7 @@ const saveKanbanFilters = (filters: KanbanFilters) => {
 const List = ({ children }: React.PropsWithChildren) => {
   const { replace } = useNavigation()
   const { open } = useNotification()
+  const invalidate = useInvalidate()
 
   const [filters, setFilters] = React.useState<KanbanFilters>(() => loadKanbanFilters())
 
@@ -96,11 +99,19 @@ const List = ({ children }: React.PropsWithChildren) => {
     }
 
     if (filters.stageIds && filters.stageIds.length > 0) {
-      result.push({
-        field: 'stageId',
-        operator: 'in',
-        value: filters.stageIds
-      })
+      const hasUnassigned = filters.stageIds.includes('unassigned')
+      const normalStageIds = filters.stageIds.filter(id => id !== 'unassigned')
+      
+      if (normalStageIds.length > 0) {
+        result.push({
+          field: 'stageId',
+          operator: 'in',
+          value: normalStageIds
+        })
+      }
+      
+      // 注意：如果同时选择了 "Unassigned" 和其他阶段，需要使用 OR 条件
+      // 但由于 GraphQL 限制，这里可能需要后端支持，暂时只处理简单情况
     }
 
     if (filters.completed !== undefined && filters.completed !== null) {
@@ -116,7 +127,6 @@ const List = ({ children }: React.PropsWithChildren) => {
 
   const { data: tasks, isLoading: isLoadingTasks } = useList<GetFieldsFromList<TasksQuery>>({
     resource: 'tasks',
-    filters: apiFilters.length > 0 ? apiFilters : undefined,
     sorters: [
       {
         field: 'dueDate',
@@ -136,26 +146,75 @@ const List = ({ children }: React.PropsWithChildren) => {
 
   const { mutate: updateTask } = useUpdate();
 
+  const filteredTasks = React.useMemo(() => {
+    if (!tasks?.data) return []
+
+    return tasks.data.filter((task) => {
+      // 搜索词筛选
+      if (filters.searchTerm) {
+        const searchLower = filters.searchTerm.toLowerCase()
+        const titleMatch = task.title?.toLowerCase().includes(searchLower)
+        const descriptionMatch = task.description?.toLowerCase().includes(searchLower)
+        if (!titleMatch && !descriptionMatch) {
+          return false
+        }
+      }
+
+      // 阶段筛选
+      if (filters.stageIds && filters.stageIds.length > 0) {
+        const hasUnassigned = filters.stageIds.includes('unassigned')
+        const normalStageIds = filters.stageIds.filter(id => id !== 'unassigned')
+        
+        const taskStageId = task.stageId?.toString()
+        const isUnassigned = task.stageId === null
+        
+        // 如果只选择了 Unassigned
+        if (hasUnassigned && normalStageIds.length === 0) {
+          if (!isUnassigned) return false
+        }
+        // 如果只选择了普通阶段
+        else if (!hasUnassigned && normalStageIds.length > 0) {
+          if (!taskStageId || !normalStageIds.includes(taskStageId)) return false
+        }
+        // 如果同时选择了 Unassigned 和普通阶段
+        else if (hasUnassigned && normalStageIds.length > 0) {
+          if (!isUnassigned && (!taskStageId || !normalStageIds.includes(taskStageId))) {
+            return false
+          }
+        }
+      }
+
+      // 完成状态筛选
+      if (filters.completed !== undefined && filters.completed !== null) {
+        if (task.completed !== filters.completed) {
+          return false
+        }
+      }
+
+      return true
+    })
+  }, [tasks?.data, filters])
+
   const taskStages = React.useMemo(() => {
-    if (!tasks?.data || !stages?.data) {
+    if (!stages?.data) {
       return {
         unassignedStage: [],
-        stages: []
+        columns: []
       }
     }
 
-    const unassignedStage = tasks.data.filter((task) => task.stageId === null)
+    const unassignedStage = filteredTasks.filter((task) => task.stageId === null)
 
     const grouped: TaskStage[] = stages.data.map((stage) => ({
       ...stage,
-      tasks: tasks.data.filter((task) => task.stageId?.toString() === stage.id)
+      tasks: filteredTasks.filter((task) => task.stageId?.toString() === stage.id)
     }))
     
     return {
       unassignedStage,
       columns: grouped
     }
-  }, [stages, tasks])
+  }, [stages, filteredTasks])
 
   const handleAddCard = (args: { stageId: string}) => {
     const path = args.stageId === 'unassigned' 
@@ -213,7 +272,12 @@ const List = ({ children }: React.PropsWithChildren) => {
           // 错误通知已经通过 errorNotification 配置
         },
         onSuccess: () => {
-          // 成功通知已经通过 successNotification 配置
+          // 无效化 getOne 缓存，确保详情弹窗中的数据同步更新
+          invalidate({
+            resource: 'tasks',
+            id: taskId,
+            invalidates: ['detail'],
+          })
         },
       }
     )
@@ -221,10 +285,92 @@ const List = ({ children }: React.PropsWithChildren) => {
 
   const isLoading = isLoadingStages || isLoadingTasks
 
+  const stageOptions = React.useMemo(() => {
+    const options = [
+      { label: 'Unassigned', value: 'unassigned' }
+    ]
+    
+    stages?.data?.forEach(stage => {
+      options.push({ label: stage.title, value: stage.id })
+    })
+    
+    return options
+  }, [stages?.data])
+
+  const hasActiveFilters = filters.searchTerm || (filters.stageIds && filters.stageIds.length > 0) || filters.completed !== undefined
+
   if(isLoading) return <PageSkeleton />
 
   return (
     <>
+      <div style={{ padding: '16px 32px', background: '#fff', borderBottom: '1px solid #f0f0f0' }}>
+        <Space wrap size="middle" style={{ width: '100%' }}>
+          <Input
+            placeholder="搜索任务..."
+            prefix={<SearchOutlined />}
+            value={filters.searchTerm || ''}
+            onChange={(e) => updateFilters({ searchTerm: e.target.value || undefined })}
+            style={{ width: 300 }}
+            allowClear
+          />
+          
+          <Select
+            mode="multiple"
+            placeholder="筛选阶段..."
+            value={filters.stageIds || []}
+            onChange={(value) => updateFilters({ stageIds: value.length > 0 ? value : undefined })}
+            options={stageOptions}
+            style={{ width: 300 }}
+            allowClear
+          />
+          
+          <Select
+            placeholder="完成状态..."
+            value={filters.completed === undefined ? undefined : String(filters.completed)}
+            onChange={(value) => {
+              if (value === undefined) {
+                updateFilters({ completed: undefined })
+              } else {
+                updateFilters({ completed: value === 'true' })
+              }
+            }}
+            options={[
+              { label: '全部', value: undefined },
+              { label: '已完成', value: 'true' },
+              { label: '未完成', value: 'false' },
+            ]}
+            style={{ width: 150 }}
+            allowClear
+          />
+          
+          {hasActiveFilters && (
+            <Button onClick={clearFilters}>
+              清除筛选
+            </Button>
+          )}
+          
+          {hasActiveFilters && (
+            <Space size="small">
+              {filters.searchTerm && (
+                <Tag closable onClose={() => updateFilters({ searchTerm: undefined })}>
+                  搜索: {filters.searchTerm}
+                </Tag>
+              )}
+              {filters.stageIds && filters.stageIds.length > 0 && (
+                <Tag closable onClose={() => updateFilters({ stageIds: undefined })}>
+                  阶段: {filters.stageIds.length} 个
+                </Tag>
+              )}
+              {filters.completed !== undefined && (
+                <Tag closable onClose={() => updateFilters({ completed: undefined })}>
+                  状态: {filters.completed ? '已完成' : '未完成'}
+                </Tag>
+              )}
+            </Space>
+          )}
+        </Space>
+      </div>
+      
       <KanbanBoardContainer>
         <KanbanBoard onDragEnd={handleOnDragEnd}>
           <KanbanColumn
