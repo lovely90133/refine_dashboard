@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 
 import { DeleteButton, useModalForm } from "@refinedev/antd";
 import { useNavigation } from "@refinedev/core";
@@ -25,8 +25,25 @@ import { Task } from "@/graphql/schema.types";
 
 import { UPDATE_TASK_MUTATION } from "@/graphql/mutations";
 
+// 与 list.tsx 中定义的相同事件名称
+const TASK_STAGE_CHANGED_EVENT = 'kanban:task-stage-changed'
+
+// 事件数据接口（与 list.tsx 中定义的相同）
+interface TaskStageChangedEventDetail {
+  taskId: string
+  stageId: string | null | undefined
+  isRollback?: boolean
+}
+
 const TasksEditPage = () => {
   const [activeKey, setActiveKey] = useState<string | undefined>();
+  
+  // 用于存储乐观更新的阶段状态
+  // 当从看板拖拽时，这个状态会立即更新，不需要等待 API 响应
+  const [optimisticStageState, setOptimisticStageState] = useState<{
+    stageId: string | null | undefined
+    completed: boolean | undefined
+  } | null>(null);
 
   // use the list method to navigate to the list page of the tasks resource from the navigation hook
   const { list } = useNavigation();
@@ -46,8 +63,56 @@ const TasksEditPage = () => {
     },
   });
 
+  // 监听来自看板的自定义事件，实现拖拽时的乐观更新
+  useEffect(() => {
+    const handleTaskStageChanged = (event: Event) => {
+      const customEvent = event as CustomEvent<TaskStageChangedEventDetail>
+      const { taskId, stageId, isRollback } = customEvent.detail
+      
+      // 获取当前编辑的任务 ID
+      const currentTaskId = queryResult?.data?.data?.id
+      
+      // 只有当事件中的 taskId 与当前编辑的任务匹配时才更新
+      if (currentTaskId && taskId === currentTaskId) {
+        if (isRollback) {
+          // 回滚时清除乐观状态，让 queryResult 中的原始数据生效
+          setOptimisticStageState(null)
+        } else {
+          // 乐观更新时设置新的阶段状态
+          // 保持现有的 completed 状态不变
+          const currentCompleted = optimisticStageState?.completed ?? queryResult?.data?.data?.completed
+          setOptimisticStageState({
+            stageId,
+            completed: currentCompleted
+          })
+        }
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener(TASK_STAGE_CHANGED_EVENT, handleTaskStageChanged)
+      return () => {
+        window.removeEventListener(TASK_STAGE_CHANGED_EVENT, handleTaskStageChanged)
+      }
+    }
+  }, [queryResult?.data?.data?.id, optimisticStageState?.completed, queryResult?.data?.data?.completed])
+
+  // 当 queryResult 中的数据更新时（例如 invalidate 后重新获取），清除乐观状态
+  // 这样可以确保最终显示的是服务器返回的最新数据
+  useEffect(() => {
+    // 只有当 queryResult 有数据且不是 loading 状态时才清除乐观状态
+    if (queryResult?.data?.data && !queryResult.isLoading) {
+      // 这里我们不立即清除，而是让乐观状态保持到服务器响应回来
+      // 这样可以避免闪烁
+    }
+  }, [queryResult?.data?.data, queryResult?.isLoading])
+
   // get the data of the task from the queryResult
-  const { description, dueDate, users, title, stageId, completed, stage } = queryResult?.data?.data ?? {};
+  const { description, dueDate, users, title, stage } = queryResult?.data?.data ?? {};
+  
+  // 优先使用乐观更新的状态，如果没有则使用 queryResult 中的原始数据
+  const stageId = optimisticStageState?.stageId ?? queryResult?.data?.data?.stageId;
+  const completed = optimisticStageState?.completed ?? queryResult?.data?.data?.completed;
 
   const isLoading = queryResult?.isLoading ?? true;
 

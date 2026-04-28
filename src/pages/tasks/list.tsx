@@ -46,6 +46,24 @@ const saveKanbanFilters = (filters: KanbanFilters) => {
   }
 }
 
+// 自定义事件名称，用于拖拽时通知详情弹窗更新
+const TASK_STAGE_CHANGED_EVENT = 'kanban:task-stage-changed'
+
+// 事件数据接口
+interface TaskStageChangedEventDetail {
+  taskId: string
+  stageId: string | null | undefined
+  isRollback?: boolean
+}
+
+// 触发自定义事件，通知详情弹窗更新阶段状态
+const dispatchTaskStageChanged = (detail: TaskStageChangedEventDetail) => {
+  if (typeof window !== 'undefined') {
+    const event = new CustomEvent(TASK_STAGE_CHANGED_EVENT, { detail })
+    window.dispatchEvent(event)
+  }
+}
+
 const List = ({ children }: React.PropsWithChildren) => {
   const { replace } = useNavigation()
   const { open } = useNotification()
@@ -244,6 +262,14 @@ const List = ({ children }: React.PropsWithChildren) => {
       return stages?.data?.find(s => s.id === id)?.title || id
     }
 
+    // 立即通过自定义事件通知详情弹窗进行乐观更新
+    // 这样弹窗中的阶段状态会立即同步，不需要等待 API 响应
+    dispatchTaskStageChanged({
+      taskId,
+      stageId: targetStageId,
+      isRollback: false
+    })
+
     updateTask(
       {
         resource: 'tasks',
@@ -268,11 +294,17 @@ const List = ({ children }: React.PropsWithChildren) => {
       },
       {
         onError: () => {
-          // 乐观更新失败时，refine 会自动回滚缓存
-          // 错误通知已经通过 errorNotification 配置
+          // 失败时通过自定义事件通知详情弹窗回滚
+          // 列表缓存由 refine 自动回滚
+          dispatchTaskStageChanged({
+            taskId,
+            stageId: originalStageId,
+            isRollback: true
+          })
         },
         onSuccess: () => {
-          // 无效化 getOne 缓存，确保详情弹窗中的数据同步更新
+          // 成功时无效化缓存确保数据一致性
+          // 这样详情弹窗会重新获取最新数据，确保与服务器一致
           invalidate({
             resource: 'tasks',
             id: taskId,
